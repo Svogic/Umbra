@@ -1,0 +1,41 @@
+name: Umbra
+options:
+  bundleIdPrefix: com.local
+targets:
+  Umbra:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: Sources
+      - path: Assets.xcassets
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: Umbra
+        CFBundleShortVersionString: "2.0.0"
+        CFBundleVersion: "3"
+        NSCameraUsageDescription: Take photos and record video while the screen stays dark.
+        NSMicrophoneUsageDescription: Record audio with your videos.
+        NSPhotoLibraryAddUsageDescription: Save photos, RAW files and video to your Photos library.
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        UILaunchScreen: {}
+        UIViewControllerBasedStatusBarAppearance: false
+        UIRequiredDeviceCapabilities:
+          - arm64
+          - metal
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+    settings:
+      base:
+        SWIFT_VERSION: "5.0"
+        PRODUCT_BUNDLE_IDENTIFIER: com.local.Umbra
+        TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        MTL_FAST_MATH: YES
+    dependencies:
+      - sdk: AVFoundation.framework
+      - sdk: Photos.framework
+      - sdk: ImageIO.framework
+      - sdk: CoreImage.framework
