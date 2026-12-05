@@ -46,6 +46,8 @@ struct BlackCamView: View {
         }
         .tabViewStyle(.page(indexDisplayMode: .never))
         .ignoresSafeArea()
+        .statusBarHidden(page == 1)
+        .persistentSystemOverlays(page == 1 ? .hidden : .automatic)
         .background(Color.black.ignoresSafeArea())
         .onReceive(clockTimer) { now = $0 }
         .onAppear {

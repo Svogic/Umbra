@@ -21,7 +21,6 @@ targets:
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
         UILaunchScreen: {}
-        UIViewControllerBasedStatusBarAppearance: false
         UIRequiredDeviceCapabilities:
           - arm64
           - metal
