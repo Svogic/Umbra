@@ -63,12 +63,17 @@ struct BlackCamView: View {
         }
         .onChange(of: page) { _, newPage in
             applyBrightnessForCurrentState(isBlackPage: newPage == 1)
+            // Without this the phone locks after 30 s on the dark page and the camera stops.
+            UIApplication.shared.isIdleTimerDisabled = (newPage == 1) || camera.isRecording || camera.isIntervalRunning
         }
         .onChange(of: autoDim) { _, _ in
             applyBrightnessForCurrentState(isBlackPage: page == 1)
         }
         .onChange(of: camera.isRecording) { _, rec in
-            UIApplication.shared.isIdleTimerDisabled = rec
+            UIApplication.shared.isIdleTimerDisabled = rec || page == 1 || camera.isIntervalRunning
+        }
+        .onChange(of: camera.isIntervalRunning) { _, running in
+            UIApplication.shared.isIdleTimerDisabled = running || page == 1 || camera.isRecording
         }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active {
@@ -90,6 +95,26 @@ struct BlackCamView: View {
                     HStack(spacing: 10) {
                         Circle().fill(Color.red).frame(width: 10, height: 10)
                         Text("Recording \(String(format: "%02d:%02d", camera.elapsedSeconds / 60, camera.elapsedSeconds % 60))")
+                            .font(.subheadline.monospacedDigit().weight(.semibold))
+                            .foregroundColor(.white)
+                        Spacer()
+                        Button("Stop") {
+                            camera.triggerAction()
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 6)
+                        .background(CU.Palette.record, in: Capsule())
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(CU.Palette.record.opacity(0.22))
+                }
+
+                if camera.isIntervalRunning {
+                    HStack(spacing: 10) {
+                        Text("Shooting every \(camera.intervalSeconds) s")
                             .font(.subheadline.monospacedDigit().weight(.semibold))
                             .foregroundColor(.white)
                         Spacer()
@@ -161,6 +186,14 @@ struct BlackCamView: View {
                                 ForEach(PhotoFormat.allCases) { Text($0.label).tag($0) }
                             }
                             .disabled(camera.isRecording)
+
+                            Picker("Interval", selection: $camera.intervalSeconds) {
+                                Text("Off").tag(0)
+                                Text("Every 2 seconds").tag(2)
+                                Text("Every 5 seconds").tag(5)
+                                Text("Every 10 seconds").tag(10)
+                                Text("Every 30 seconds").tag(30)
+                            }
                         }
 
                         if camera.isVideoMode {
@@ -191,7 +224,7 @@ struct BlackCamView: View {
                     } header: {
                         Text("Screen")
                     } footer: {
-                        Text("On the dark screen, tap anywhere to take a photo or start and stop video. One buzz means started, two means stopped. Files save to Photos, or to Files › Umbra if Photos can't be reached.")
+                        Text("On the dark screen, tap anywhere to take a photo or start and stop video. One buzz means started, two means stopped. Files save to Photos, or to Files › Umbra if Photos can't be reached. For an even darker screen, turn on Settings › Accessibility › Display & Text Size › Reduce White Point and set it to maximum.")
                     }
                 }
                 .cuFormStyle()
@@ -265,7 +298,8 @@ struct BlackCamView: View {
             return "Video · \(camera.quality.targetWidth == 3840 ? "4K" : "1080p") \(camera.quality.targetFPS)fps · \(camera.lens.rawValue) · \(stab)"
         } else {
             let count = camera.photoCount > 0 ? " · \(camera.photoCount) saved" : ""
-            return "12MP \(camera.photoFormat.shortLabel) photo · \(camera.lens.rawValue)\(count)"
+            let every = camera.intervalSeconds > 0 ? " · every \(camera.intervalSeconds) s" : ""
+            return "12MP \(camera.photoFormat.shortLabel) photo · \(camera.lens.rawValue)\(every)\(count)"
         }
     }
 

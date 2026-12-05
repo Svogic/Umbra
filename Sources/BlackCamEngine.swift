@@ -65,7 +65,7 @@ enum ScreenCoverMode: Int, CaseIterable, Identifiable {
 
 final class BlackCamEngine: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate, AVCaptureFileOutputRecordingDelegate {
     @Published var isVideoMode: Bool = UserDefaults.standard.object(forKey: "bc_isVideo") as? Bool ?? true {
-        didSet { UserDefaults.standard.set(isVideoMode, forKey: "bc_isVideo"); reconfigureSession() }
+        didSet { UserDefaults.standard.set(isVideoMode, forKey: "bc_isVideo"); stopInterval(); reconfigureSession() }
     }
     @Published var lens: BlackCamLens = BlackCamLens(rawValue: UserDefaults.standard.string(forKey: "bc_lens") ?? "1x") ?? .wide {
         didSet { UserDefaults.standard.set(lens.rawValue, forKey: "bc_lens"); reconfigureSession() }
@@ -106,6 +106,17 @@ final class BlackCamEngine: NSObject, ObservableObject, AVCapturePhotoCaptureDel
     private var isActive = false
     private var timer: Timer?
     private var recStart: Date?
+    private var lastTrigger = Date.distantPast
+    private var intervalTimer: Timer?
+
+    /// Seconds between photos while interval shooting is running (0 = one photo per tap).
+    @Published var intervalSeconds: Int = UserDefaults.standard.integer(forKey: "bc_interval") {
+        didSet {
+            UserDefaults.standard.set(intervalSeconds, forKey: "bc_interval")
+            stopInterval()
+        }
+    }
+    @Published var isIntervalRunning = false
     private let haptic = UIImpactFeedbackGenerator(style: .rigid)
 
     override init() {
@@ -118,6 +129,15 @@ final class BlackCamEngine: NSObject, ObservableObject, AVCapturePhotoCaptureDel
             self.queue.async {
                 if self.isActive, !self.session.isRunning { self.session.startRunning() }
             }
+        })
+        observers.append(nc.addObserver(forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self, ProcessInfo.processInfo.thermalState == .critical, self.isRecording else { return }
+            DebugLog.log("Umbra stopping: thermal critical")
+            self.warnHaptic()
+            self.postNotice("Stopped to protect your iPhone. It's too hot.")
+            self.queue.async { if self.movieOutput.isRecording { self.movieOutput.stopRecording() } }
+            self.stopTimer()
+            self.isRecording = false
         })
         observers.append(nc.addObserver(forName: AVCaptureSession.wasInterruptedNotification, object: session, queue: .main) { [weak self] _ in
             guard let self else { return }
@@ -161,6 +181,7 @@ final class BlackCamEngine: NSObject, ObservableObject, AVCapturePhotoCaptureDel
     }
 
     func stop() {
+        stopInterval()
         queue.async {
             self.isActive = false
             if self.movieOutput.isRecording {
@@ -176,7 +197,18 @@ final class BlackCamEngine: NSObject, ObservableObject, AVCapturePhotoCaptureDel
         }
     }
 
+    /// Three quick taps you can feel without looking: something went wrong.
+    private func warnHaptic() {
+        guard hapticsEnabled else { return }
+        UINotificationFeedbackGenerator().notificationOccurred(.error)
+    }
+
     func triggerAction() {
+        // A double tap on a black screen shouldn't start and instantly stop a clip.
+        let now = Date()
+        guard now.timeIntervalSince(lastTrigger) > 0.45 else { return }
+        lastTrigger = now
+        haptic.prepare()
         if isVideoMode {
             let stopping = isRecording
             if hapticsEnabled {
@@ -190,8 +222,27 @@ final class BlackCamEngine: NSObject, ObservableObject, AVCapturePhotoCaptureDel
             toggleVideo()
         } else {
             if hapticsEnabled { haptic.impactOccurred() }
-            takePhoto()
+            if intervalSeconds > 0 {
+                if isIntervalRunning { stopInterval() } else { startInterval() }
+            } else {
+                takePhoto()
+            }
         }
+    }
+
+    private func startInterval() {
+        isIntervalRunning = true
+        takePhoto()
+        intervalTimer?.invalidate()
+        intervalTimer = Timer.scheduledTimer(withTimeInterval: Double(max(1, intervalSeconds)), repeats: true) { [weak self] _ in
+            self?.takePhoto()
+        }
+    }
+
+    func stopInterval() {
+        intervalTimer?.invalidate()
+        intervalTimer = nil
+        if isIntervalRunning { isIntervalRunning = false }
     }
 
     func toggleCaptureMode() {
@@ -318,6 +369,8 @@ final class BlackCamEngine: NSObject, ObservableObject, AVCapturePhotoCaptureDel
     private func takePhoto() {
         if let free = StorageGuard.freeBytes(), free < 80_000_000 {
             postNotice("Not enough free storage")
+            warnHaptic()
+            stopInterval()
             return
         }
         let format = photoFormat
@@ -335,6 +388,11 @@ final class BlackCamEngine: NSObject, ObservableObject, AVCapturePhotoCaptureDel
     private func toggleVideo() {
         queue.async {
             guard self.session.isRunning else { return }
+            if !self.movieOutput.isRecording, let free = StorageGuard.freeBytes(), free < 400_000_000 {
+                self.postNotice("Not enough free storage to record")
+                DispatchQueue.main.async { self.warnHaptic() }
+                return
+            }
             if self.movieOutput.isRecording {
                 self.movieOutput.stopRecording()
                 DispatchQueue.main.async {
@@ -361,6 +419,14 @@ final class BlackCamEngine: NSObject, ObservableObject, AVCapturePhotoCaptureDel
                     self.timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
                         guard let self, let s = self.recStart else { return }
                         self.elapsedSeconds = Int(Date().timeIntervalSince(s))
+                        // Stop cleanly before the disk fills up and corrupts the clip.
+                        if self.elapsedSeconds % 2 == 0, let free = StorageGuard.freeBytes(), free < 150_000_000 {
+                            self.warnHaptic()
+                            self.postNotice("Stopped: storage almost full")
+                            self.queue.async { if self.movieOutput.isRecording { self.movieOutput.stopRecording() } }
+                            self.stopTimer()
+                            self.isRecording = false
+                        }
                     }
                 }
             }
@@ -384,6 +450,7 @@ final class BlackCamEngine: NSObject, ObservableObject, AVCapturePhotoCaptureDel
         let result = photoCollector.take(id: resolvedSettings.uniqueID)
         guard result.raw != nil || result.processed != nil else {
             postNotice("Couldn't take that photo")
+            DispatchQueue.main.async { self.warnHaptic() }
             return
         }
         PhotoSaver.save(raw: result.raw, processed: result.processed, baseName: PhotoSaver.makeBaseName()) { outcome in
@@ -393,6 +460,7 @@ final class BlackCamEngine: NSObject, ObservableObject, AVCapturePhotoCaptureDel
                 if outcome == .files { self.postNotice("Saved to Files › Umbra › RAW") }
             case .failed:
                 self.postNotice("Couldn't save the photo")
+                DispatchQueue.main.async { self.warnHaptic() }
             }
         }
     }
@@ -416,6 +484,7 @@ final class BlackCamEngine: NSObject, ObservableObject, AVCapturePhotoCaptureDel
             DebugLog.log("Stealth recording failed: \(error?.localizedDescription ?? "unknown")")
             try? FileManager.default.removeItem(at: outputFileURL)
             postNotice("Recording failed")
+            DispatchQueue.main.async { self.warnHaptic() }
             return
         }
         PHPhotoLibrary.shared().performChanges({
